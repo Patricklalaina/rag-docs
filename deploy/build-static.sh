@@ -5,7 +5,12 @@
 # traffic. A static site never sleeps, so visitors see the wake screen at once
 # while the API starts, instead of a blank page for up to a minute.
 #
-# Needs API_URL: public URL of the API, e.g. https://rag-docs-api.onrender.com
+# Needs API_URL, one of:
+#   /api                                 (recommended) a path on this site, that a Render
+#                                        rewrite rule forwards to the API: /api/* -> https://<api>/*
+#                                        Same origin for the browser: no CORS, nothing for
+#                                        a browser or an extension to block.
+#   https://rag-docs-api.onrender.com    the API called directly (needs CORS_ORIGINS on the API)
 # Output: ./dist (index.html at the root, assets under /static, as the API serves them).
 set -euo pipefail
 
@@ -13,8 +18,10 @@ API_URL="${API_URL:-}"
 API_URL="${API_URL%/}"
 case "$API_URL" in
   https://*|http://*) ;;
-  "") echo "ERROR: API_URL is not set (public URL of the API, no trailing slash)." >&2; exit 1 ;;
-  *) echo "ERROR: API_URL must start with https:// (got: $API_URL)" >&2; exit 1 ;;
+  /static|/static/*) echo "ERROR: API_URL cannot be under /static (the interface's own files)." >&2; exit 1 ;;
+  /?*) ;;
+  "") echo "ERROR: API_URL is not set: /api (with a rewrite rule) or the API's https:// URL." >&2; exit 1 ;;
+  *) echo "ERROR: API_URL must be a path like /api or start with https:// (got: $API_URL)" >&2; exit 1 ;;
 esac
 if printf '%s' "$API_URL" | grep -q '["\\<>[:space:]]'; then
   echo "ERROR: API_URL contains characters that are not allowed in a URL." >&2

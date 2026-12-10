@@ -45,10 +45,13 @@ On Render's free plan the API sleeps after 15 minutes without traffic and takes 
 
 1. Render → **New → Static Site** → the `rag-docs` repository, branch `main`.
 2. Build command: `bash deploy/build-static.sh`. Publish directory: `dist`.
-3. Environment variable `API_URL` = the API's URL, e.g. `https://rag-docs-api-rlp6.onrender.com` (no trailing slash).
-4. Optional: Settings → Build Filters → included paths `app/static/**` and `deploy/**`, so only interface changes rebuild it.
+3. Environment variable `API_URL` = `/api`.
+4. Redirects/Rewrites → add a rule: Source `/api/*`, Destination `https://rag-docs-api-rlp6.onrender.com/*` (your API's URL), Action **Rewrite**.
+5. Optional: Settings → Build Filters → included paths `app/static/**` and `deploy/**`, so only interface changes rebuild it.
 
-The site is rebuilt by Render on each push; the API keeps its GitOps loop. `CORS_ORIGINS` must allow the site (the default `*` does). The script writes `dist/static/config.js`, which tells the page where the API is; served by the API, that file is empty and the page calls its own origin.
+With the rewrite, Render forwards `/api/*` to the API: for the browser everything is on one origin, so there is no CORS request for a browser or an extension to block (Firefox can fail cross-origin calls between two `onrender.com` services with "CORS request did not succeed", status null). `API_URL` can also be the API's `https://` URL, which then needs `CORS_ORIGINS` to allow the site.
+
+The site is rebuilt by Render on each push; the API keeps its GitOps loop. The script writes `dist/static/config.js`, which tells the page where the API is; served by the API, that file is empty and the page calls its own origin.
 
 ## Visitor trial space
 
@@ -155,7 +158,7 @@ API de questions-réponses sur vos propres documents. Vous envoyez des PDF, Mark
 
 **Interface :** ouvrez l'adresse du service. C'est une interface de chat façon ChatGPT, servie par l'API elle-même : discussions dans la barre latérale, citations cliquables, panneau Documents, thème clair et sombre.
 
-**Site statique avec écran de réveil :** sur l'offre gratuite de Render, l'API s'endort après 15 minutes sans visite et met 30 à 60 s à redémarrer. Publiée comme *Static Site* Render (qui ne dort jamais), l'interface affiche tout de suite un écran « Réveil du serveur… » qui interroge `/health`, puis ouvre le chat dès que l'API répond. Si l'API est déjà réveillée, l'écran n'apparaît pas. Création : New → Static Site → dépôt `rag-docs` ; commande de build `bash deploy/build-static.sh` ; dossier publié `dist` ; variable `API_URL` = l'adresse de l'API, sans `/` final.
+**Site statique avec écran de réveil :** sur l'offre gratuite de Render, l'API s'endort après 15 minutes sans visite et met 30 à 60 s à redémarrer. Publiée comme *Static Site* Render (qui ne dort jamais), l'interface affiche tout de suite un écran « Réveil du serveur… » qui interroge `/health`, puis ouvre le chat dès que l'API répond. Si l'API est déjà réveillée, l'écran n'apparaît pas. Création : New → Static Site → dépôt `rag-docs` ; commande de build `bash deploy/build-static.sh` ; dossier publié `dist` ; variable `API_URL` = `/api` ; règle Redirects/Rewrites : source `/api/*`, destination `https://<adresse-de-l-api>/*`, action **Rewrite**. Render relaie alors les appels vers l'API : pour le navigateur tout est sur le même site, sans requête CORS à bloquer.
 
 **Espace d'essai des visiteurs :** chaque visiteur peut importer ses propres fichiers sans clé. Le navigateur crée un identifiant de session aléatoire, envoyé dans l'en-tête `X-Session-Id`. Ces documents ne sont visibles et interrogeables que dans cette session, et sont supprimés après 60 minutes. Limites par défaut : 3 fichiers de 2 Mo par session, 6 envois par minute et par adresse IP, 100 documents d'essai au total. La **base de démo** commune, visible par tous, n'est modifiable qu'avec la clé d'administration (`ADMIN_API_KEY`), à saisir dans la section « Administration » du panneau. `VISITOR_UPLOADS=false` désactive l'espace d'essai.
 
