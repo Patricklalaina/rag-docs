@@ -30,7 +30,7 @@ flowchart LR
 
 ## Chat interface
 
-Open the service URL (`/`): a ChatGPT-style interface, in French, served by the API itself (no extra service, no CORS).
+Open the service URL (`/`): a ChatGPT-style interface, in French, served by the API itself. It can also be published as a static site (below), which is the better public link on Render's free plan.
 
 - Conversations in the sidebar, kept in the browser (localStorage); follow-up questions send the last turns as context.
 - Answers render `[n]` citations as buttons that open the matching excerpt; sources are listed under each answer.
@@ -38,6 +38,17 @@ Open the service URL (`/`): a ChatGPT-style interface, in French, served by the 
 - Light and dark themes, same blue-and-white design system as the portfolio; works on phones.
 
 Plain HTML, CSS and an ES module in `app/static/`, no build step. Fonts are self-hosted (Figtree, Bricolage Grotesque, SIL OFL).
+
+### Static site with a wake screen
+
+On Render's free plan the API sleeps after 15 minutes without traffic and takes 30–60 s to start. Opened on the API's own URL, a visitor sees a blank page until then. Published as a Render **Static Site** (which never sleeps), the interface shows at once a wake screen that polls `/health`, then opens the chat when the API answers. An API that is already awake answers within 0.7 s and the screen never appears.
+
+1. Render → **New → Static Site** → the `rag-docs` repository, branch `main`.
+2. Build command: `bash deploy/build-static.sh`. Publish directory: `dist`.
+3. Environment variable `API_URL` = the API's URL, e.g. `https://rag-docs-api-rlp6.onrender.com` (no trailing slash).
+4. Optional: Settings → Build Filters → included paths `app/static/**` and `deploy/**`, so only interface changes rebuild it.
+
+The site is rebuilt by Render on each push; the API keeps its GitOps loop. `CORS_ORIGINS` must allow the site (the default `*` does). The script writes `dist/static/config.js`, which tells the page where the API is; served by the API, that file is empty and the page calls its own origin.
 
 ## Visitor trial space
 
@@ -82,7 +93,7 @@ Upload errors: `401` wrong admin key, `400` missing or invalid session id, `403`
 
 Design notes:
 - **Privacy:** the free NVIDIA embedding endpoint logs requests. Don't index confidential documents with it; switch `EMBEDDING_MODEL` to a paid model or use `EMBEDDING_PROVIDER=local` for that.
-- **Grounding:** the prompt allows only facts from the excerpts and asks for `[n]` citations. When no chunk passes `MIN_SCORE`, the API answers "not in the documents" **without calling the LLM**.
+- **Grounding:** the prompt allows only facts from the excerpts and asks for `[n]` citations. The model also gets the list of visible documents. When no chunk passes `MIN_SCORE` (typical for "which document is this?" or "summarize it"), it gets the best chunks plus each document's opening instead, and still answers "not in the documents" when they don't hold the answer. Sources returned are the excerpts the answer cites. With no document at all, the API answers without calling the LLM.
 - **Free-model resilience:** an empty LLM answer is retried once; `<think>` blocks from reasoning models are removed.
 - **Uploads are atomic per request:** every file is validated before anything is indexed.
 
@@ -140,9 +151,11 @@ flowchart LR
 
 API de questions-réponses sur vos propres documents. Vous envoyez des PDF, Markdown ou fichiers texte ; les réponses viennent **uniquement** de ces documents et citent les passages utilisés (`[1]`, `[2]`…).
 
-**Fonctionnement :** les fichiers sont découpés en morceaux (LangChain), transformés en vecteurs par l'API d'embeddings d'OpenRouter (modèle multilingue gratuit, réduit à 1024 dimensions), puis stockés dans Neon avec pgvector. Aucun modèle ne tourne dans le conteneur : l'API tient dans environ 140 Mo, compatible avec le plan gratuit de Render. Une question est vectorisée, les passages les plus proches sont retrouvés (similarité cosinus), puis un LLM via OpenRouter rédige la réponse à partir de ces seuls passages. Si aucun passage n'est assez pertinent, l'API répond que l'information n'est pas dans les documents, sans appeler le LLM.
+**Fonctionnement :** les fichiers sont découpés en morceaux (LangChain), transformés en vecteurs par l'API d'embeddings d'OpenRouter (modèle multilingue gratuit, réduit à 1024 dimensions), puis stockés dans Neon avec pgvector. Aucun modèle ne tourne dans le conteneur : l'API tient dans environ 140 Mo, compatible avec le plan gratuit de Render. Une question est vectorisée, les passages les plus proches sont retrouvés (similarité cosinus), puis un LLM via OpenRouter rédige la réponse à partir de ces seuls passages. Si aucun passage n'est assez pertinent, le LLM reçoit la liste des documents et le début de chacun : il peut ainsi répondre à « quel document est-ce ? » ou « résume-le », et sinon répond que l'information n'est pas dans les documents. Sans aucun document, l'API répond directement, sans appeler le LLM.
 
 **Interface :** ouvrez l'adresse du service. C'est une interface de chat façon ChatGPT, servie par l'API elle-même : discussions dans la barre latérale, citations cliquables, panneau Documents, thème clair et sombre.
+
+**Site statique avec écran de réveil :** sur l'offre gratuite de Render, l'API s'endort après 15 minutes sans visite et met 30 à 60 s à redémarrer. Publiée comme *Static Site* Render (qui ne dort jamais), l'interface affiche tout de suite un écran « Réveil du serveur… » qui interroge `/health`, puis ouvre le chat dès que l'API répond. Si l'API est déjà réveillée, l'écran n'apparaît pas. Création : New → Static Site → dépôt `rag-docs` ; commande de build `bash deploy/build-static.sh` ; dossier publié `dist` ; variable `API_URL` = l'adresse de l'API, sans `/` final.
 
 **Espace d'essai des visiteurs :** chaque visiteur peut importer ses propres fichiers sans clé. Le navigateur crée un identifiant de session aléatoire, envoyé dans l'en-tête `X-Session-Id`. Ces documents ne sont visibles et interrogeables que dans cette session, et sont supprimés après 60 minutes. Limites par défaut : 3 fichiers de 2 Mo par session, 6 envois par minute et par adresse IP, 100 documents d'essai au total. La **base de démo** commune, visible par tous, n'est modifiable qu'avec la clé d'administration (`ADMIN_API_KEY`), à saisir dans la section « Administration » du panneau. `VISITOR_UPLOADS=false` désactive l'espace d'essai.
 

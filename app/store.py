@@ -70,6 +70,10 @@ class VectorStore(Protocol):
         """Nearest chunks among the shared documents and this session's own."""
         ...
 
+    def first_chunks(self, limit: int, session_id: str | None = None) -> list[Hit]:
+        """Opening chunk of each visible document, the session's own first, newest first."""
+        ...
+
     def count_documents(self) -> int:
         """Shared documents only."""
         ...
@@ -156,6 +160,12 @@ class InMemoryStore:
                 if _visible(self._docs[doc_id], session_id, now)
             ]
         return sorted(scored, key=lambda h: h.score, reverse=True)[:k]
+
+    def first_chunks(self, limit, session_id=None):
+        docs = sorted(self.list_documents(session_id), key=lambda d: d.session_id is None)[:limit]
+        with self._lock:
+            first = {doc_id: text for doc_id, idx, text, _ in self._chunks if idx == 0}
+        return [Hit(d.id, d.filename, 0, first[d.id], 0.0) for d in docs if d.id in first]
 
     def count_documents(self):
         now = _now()
@@ -372,6 +382,21 @@ class PgVectorStore:
                 (q, self._uuid(session_id), q, k),
             ).fetchall()
         return [Hit(str(r[0]), r[1], r[2], r[3], float(r[4])) for r in rows]
+
+    def first_chunks(self, limit, session_id=None):
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT c.document_id, d.filename, c.chunk_index, c.content
+                FROM public.rag_chunks c
+                JOIN public.rag_documents d ON d.id = c.document_id
+                WHERE c.chunk_index = 0 AND {self._VISIBLE}
+                ORDER BY d.session_id IS NULL, d.created_at DESC
+                LIMIT %s
+                """,
+                (self._uuid(session_id), limit),
+            ).fetchall()
+        return [Hit(str(r[0]), r[1], r[2], r[3], 0.0) for r in rows]
 
     def count_documents(self):
         with self.pool.connection() as conn:

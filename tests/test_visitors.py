@@ -129,3 +129,14 @@ def test_public_config(client):
         "admin_max_upload_mb": 10,
         "allowed_extensions": [".md", ".pdf", ".txt"],
     }
+
+
+def test_openings_put_the_visitor_documents_first():
+    from app.store import InMemoryStore
+
+    store = InMemoryStore()
+    soon = datetime.now(UTC) + timedelta(hours=1)
+    store.add_document("shared.md", "text/markdown", 1, ["shared", "more"], [[1.0, 0.0], [0.0, 1.0]])
+    store.add_document("mine.md", "text/markdown", 1, ["mine"], [[1.0, 0.0]], SESSION_A, soon)
+    assert [h.content for h in store.first_chunks(10, SESSION_A)] == ["mine", "shared"]
+    assert [h.content for h in store.first_chunks(10, SESSION_B)] == ["shared"]

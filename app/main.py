@@ -349,7 +349,7 @@ def create_app(
                 score=round(h.score, 4),
                 excerpt=h.content[:400],
             )
-            for i, h in enumerate(result.hits, 1)
+            for i, h in result.sources
         ]
         return AskOut(answer=result.text, sources=sources, model=result.model)
 

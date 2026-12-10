@@ -80,6 +80,11 @@ def test_session_scope_and_expiry(store):
     assert {h.content for h in store.search([1, 0, 0], k=10, session_id=A)} == {"shared", "mine"}
     assert {h.content for h in store.search([1, 0, 0], k=10, session_id=B)} == {"shared"}
 
+    # Openings: the session's own documents first, expired ones never.
+    assert [h.content for h in store.first_chunks(10, A)] == ["mine", "shared"]
+    assert [h.content for h in store.first_chunks(10, B)] == ["shared"]
+    assert [h.content for h in store.first_chunks(1, A)] == ["mine"]
+
     assert store.get_document(mine.id).session_id == A
     assert store.get_document(shared.id).session_id is None
     assert store.count_documents() == 1

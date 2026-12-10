@@ -17,6 +17,21 @@
   </script>
 </head>
 <body>
+  <!-- Wake screen: shown while the API (Render free plan) starts up. -->
+  <div class="wake" id="wake" hidden>
+    <div class="wake-box">
+      <p class="wake-brand"><span class="logo" aria-hidden="true">RD</span> RAG-Docs</p>
+      <div class="wake-row" role="status" aria-live="polite">
+        <span id="wake-title">Réveil du serveur…</span>
+        <span class="wake-secs" id="wake-secs" aria-hidden="true">0 s</span>
+      </div>
+      <div class="wake-track" aria-hidden="true"><div class="wake-bar" id="wake-bar"></div></div>
+      <p class="wake-text" id="wake-text">Cette démo tourne sur une offre gratuite : le serveur se met en veille après 15 minutes sans visite et met environ une minute à redémarrer.</p>
+      <p class="wake-slow" id="wake-slow" hidden>C'est plus long que d'habitude. <button type="button" class="linkish" id="wake-skip">Ouvrir quand même</button></p>
+      <button type="button" class="btn btn-ink" id="wake-retry" hidden>Réessayer</button>
+    </div>
+  </div>
+
   <div class="app">
     <!-- Sidebar: conversations -->
     <aside class="sidebar" id="sidebar" aria-label="Conversations">
@@ -139,6 +154,7 @@
     </div>
   </template>
 
+  <script src="/static/config.js"></script>
   <script src="/static/app.js" type="module"></script>
 </body>
 </html>

@@ -112,9 +112,12 @@ const fmtDate = (iso) =>
   new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
 
 // ── API ─────────────────────────────────────────────────────────────────────
+// Set by config.js: the API's address when this page is served by a static site.
+const API_URL = String(window.RAGDOCS_API_URL || "").replace(/\/+$/, "");
+
 async function api(path, options = {}) {
   const headers = { "X-Session-Id": sessionId(), ...(options.headers || {}) };
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(API_URL + path, { ...options, headers });
   let body = null;
   try {
     body = await res.json();
@@ -744,4 +747,109 @@ function init() {
     .catch(() => {});
 }
 
-init();
+// ── Wake screen ─────────────────────────────────────────────────────────────
+// The API runs on Render's free plan: it sleeps after 15 minutes without
+// traffic and needs 30–60 s to start. Wait for /health before starting the
+// app. An API that is already up answers within the grace delay, and the
+// screen never shows.
+const WAKE = { graceMs: 700, attemptMs: 20000, retryMs: 1500, slowAfterS: 90, giveUpAfterS: 240 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const estimate = (s) => Math.min(0.92, 1 - Math.exp(-s / 25));
+
+async function backendIsUp() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), WAKE.attemptMs);
+  try {
+    const res = await fetch(`${API_URL}/health`, { cache: "no-store", signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function waitForBackend() {
+  const screen = $("#wake");
+  return new Promise((resolve) => {
+    let shown = false;
+    let opened = false;
+    let started = 0;
+    let tick = 0;
+    let grace = 0;
+
+    const open = async (animate) => {
+      if (opened) return;
+      opened = true;
+      clearInterval(tick);
+      clearTimeout(grace);
+      resolve();
+      if (!animate) {
+        screen.hidden = true;
+        return;
+      }
+      screen.classList.add("done");
+      await sleep(650);
+      screen.hidden = true;
+    };
+
+    const show = () => {
+      shown = true;
+      screen.hidden = false;
+      screen.classList.remove("failed", "done");
+      $("#wake-title").textContent = "Réveil du serveur…";
+      $("#wake-secs").hidden = false;
+      $("#wake-retry").hidden = true;
+      $("#wake-slow").hidden = true;
+      $("#wake-text").textContent =
+        "Cette démo tourne sur une offre gratuite : le serveur se met en veille après 15 minutes sans visite et met environ une minute à redémarrer.";
+    };
+
+    const update = () => {
+      const s = Math.floor((Date.now() - started) / 1000);
+      $("#wake-secs").textContent = `${s} s`;
+      $("#wake-bar").style.transform = `scaleX(${estimate(s)})`;
+      if (s >= WAKE.slowAfterS) $("#wake-slow").hidden = false;
+    };
+
+    const attempt = async () => {
+      started = Date.now();
+      tick = setInterval(update, 1000);
+      grace = setTimeout(show, WAKE.graceMs);
+      while (!opened) {
+        if (await backendIsUp()) {
+          if (!shown) return open(false);
+          clearInterval(tick);
+          clearTimeout(grace);
+          $("#wake-title").textContent = "Prêt";
+          $("#wake-secs").hidden = true;
+          $("#wake-bar").style.transform = "scaleX(1)";
+          await sleep(400);
+          return open(true);
+        }
+        if ((Date.now() - started) / 1000 > WAKE.giveUpAfterS) {
+          clearInterval(tick);
+          screen.classList.add("failed");
+          $("#wake-title").textContent = "Le serveur ne répond pas";
+          $("#wake-secs").hidden = true;
+          $("#wake-slow").hidden = true;
+          $("#wake-text").textContent = "Il redémarre peut-être. Réessayez dans une minute.";
+          $("#wake-retry").hidden = false;
+          $("#wake-retry").focus();
+          return;
+        }
+        await sleep(WAKE.retryMs);
+      }
+    };
+
+    $("#wake-skip").addEventListener("click", () => open(true));
+    $("#wake-retry").addEventListener("click", () => {
+      show();
+      $("#wake-bar").style.transform = "scaleX(0)";
+      attempt();
+    });
+    attempt();
+  });
+}
+
+waitForBackend().then(init);

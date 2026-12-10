@@ -1,4 +1,4 @@
-from app.rag import NO_ANSWER_EN, NO_ANSWER_FR
+from app.rag import NO_ANSWER_FR, NO_DOCUMENTS_EN, NO_DOCUMENTS_FR
 from tests.conftest import upload
 
 SESSION_A = "11111111-1111-4111-8111-111111111111"
@@ -73,15 +73,37 @@ def test_ask_answers_with_sources(client):
     assert "Rome" in body["sources"][0]["excerpt"]
 
 
-def test_ask_without_relevant_documents_skips_llm(client):
-    upload(client, "geo.md", GEO)
+def test_ask_without_documents_skips_llm(client):
     r = client.post("/ask", json={"question": "Quelle est la recette des crêpes ?"})
     assert r.status_code == 200
-    assert r.json() == {"answer": NO_ANSWER_FR, "sources": [], "model": None}
+    assert r.json() == {"answer": NO_DOCUMENTS_FR, "sources": [], "model": None}
     assert client.llm.i == 0  # the fake LLM was never called
+    assert client.post("/ask", json={"question": "Best pancake recipe?"}).json()["answer"] == NO_DOCUMENTS_EN
 
-    r = client.post("/ask", json={"question": "Best pancake recipe?"})
-    assert r.json()["answer"] == NO_ANSWER_EN
+
+def test_questions_about_the_documents_themselves(make_client):
+    # "Which document is this?" is far from any passage in vector space: the
+    # model still gets the document list and each document's opening.
+    c = make_client(responses=["C'est geo.md, une note sur l'Europe [1]."])
+    upload(c, "geo.md", GEO)
+    r = c.post("/ask", json={"question": "quel document est-ce ?"}).json()
+    assert r["answer"].startswith("C'est geo.md")
+    assert [s["filename"] for s in r["sources"]] == ["geo.md"]
+
+
+def test_no_answer_from_the_model_has_no_sources(make_client):
+    c = make_client(responses=[NO_ANSWER_FR])
+    upload(c, "geo.md", GEO)
+    r = c.post("/ask", json={"question": "Quelle est la recette des crêpes ?"}).json()
+    assert r == {"answer": NO_ANSWER_FR, "sources": [], "model": r["model"]}
+
+
+def test_sources_are_the_cited_excerpts(make_client):
+    c = make_client(responses=["Paris [2]."])
+    upload(c, "geo.md", GEO)
+    upload(c, "notes.md", "# Notes\n\nParis is the capital of France and its largest city.")
+    r = c.post("/ask", json={"question": "capital of France", "top_k": 4}).json()
+    assert [s["ref"] for s in r["sources"]] == [2]
 
 
 def test_ask_retries_empty_llm_answer(make_client):

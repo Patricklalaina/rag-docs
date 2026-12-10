@@ -375,3 +375,41 @@ h1, h2, h3 { font-family: var(--display); letter-spacing: -0.02em; margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ── Wake screen ─────────────────────────────────────────────────────────── */
+.wake {
+  position: fixed; inset: 0; z-index: 100;
+  display: grid; place-items: center; padding: 24px;
+  background: var(--bg); color: var(--ink);
+  transition: opacity 0.3s ease 0.3s;
+}
+.wake[hidden] { display: none; }
+.wake.done { opacity: 0; pointer-events: none; }
+.wake-box { width: 100%; max-width: 440px; }
+.wake-brand {
+  display: flex; align-items: center; gap: 12px; margin: 0;
+  font: 800 clamp(30px, 7vw, 40px)/1 var(--display); letter-spacing: -0.02em;
+}
+.wake-brand .logo { width: 44px; height: 44px; font-size: 16px; }
+.wake-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+  margin-top: 32px; font-size: 18px; font-weight: 600;
+}
+.wake-secs { font-size: 14px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wake-track { margin-top: 12px; height: 6px; border-radius: 999px; background: var(--mist); overflow: hidden; }
+.wake-bar {
+  height: 100%; border-radius: inherit; background: var(--primary);
+  transform: scaleX(0); transform-origin: left center; transition: transform 1s linear;
+}
+.wake.failed .wake-bar { background: var(--line); }
+.wake-text { margin: 20px 0 0; max-width: 46ch; color: var(--muted); line-height: 1.6; font-size: 15px; }
+.wake-slow { margin: 12px 0 0; line-height: 1.6; font-size: 15px; }
+.wake .btn { margin-top: 24px; }
+.linkish {
+  border: 0; background: none; padding: 0; font: inherit; font-weight: 600;
+  color: var(--primary); text-decoration: underline; text-underline-offset: 4px; cursor: pointer;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wake, .wake-bar { transition: none; }
+}
+
