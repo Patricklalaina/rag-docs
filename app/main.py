@@ -8,11 +8,14 @@ import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, Security, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.security import APIKeyHeader
+from fastapi.staticfiles import StaticFiles
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
@@ -25,6 +28,8 @@ from .store import InMemoryStore, PgVectorStore, StoredDocument, VectorStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("rag_docs")
+
+STATIC_DIR = Path(__file__).parent / "static"
 
 # Declared as a security scheme so Swagger (/docs) shows an "Authorize" button.
 # Module level: annotations are resolved from module globals.
@@ -156,6 +161,14 @@ def create_app(
     def to_out(d: StoredDocument) -> DocumentOut:
         return DocumentOut(**d.__dict__)
 
+    # ── Chat UI (static files, same origin as the API: no CORS needed) ────────
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
     # ── Routes ────────────────────────────────────────────────────────────────
 
     @app.get("/health", response_model=Health, tags=["system"])
@@ -213,7 +226,8 @@ def create_app(
         if pipeline is None:
             raise HTTPException(503, "Questions are disabled: OPENROUTER_API_KEY is not set on the server.")
         try:
-            result = pipeline.answer(body.question.strip(), body.top_k)
+            history = [(t.role, t.content) for t in body.history]
+            result = pipeline.answer(body.question.strip(), body.top_k, history)
         except EmptyAnswer as exc:
             raise HTTPException(502, "The language model returned an empty answer. Try again.") from exc
         except Exception as exc:

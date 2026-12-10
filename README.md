@@ -28,6 +28,17 @@ flowchart LR
 | LLM | OpenRouter, `openrouter/free` | OpenAI-compatible API, any model by config |
 | Delivery | GitHub Actions → GHCR → GitOps repo → Render | Every release is a commit you can revert |
 
+## Chat interface
+
+Open the service URL (`/`): a ChatGPT-style interface, in French, served by the API itself (no extra service, no CORS).
+
+- Conversations in the sidebar, kept in the browser (localStorage); follow-up questions send the last turns as context.
+- Answers render `[n]` citations as buttons that open the matching excerpt; sources are listed under each answer.
+- **Documents** panel: save the admin key once, then drag and drop PDF, Markdown or text files; list and delete documents.
+- Light and dark themes, same blue-and-white design system as the portfolio; works on phones.
+
+Plain HTML, CSS and an ES module in `app/static/`, no build step. Fonts are self-hosted (Figtree, Bricolage Grotesque, SIL OFL).
+
 ## API
 
 | Method | Path | Auth | Purpose |
@@ -36,7 +47,8 @@ flowchart LR
 | `GET` | `/documents` | – | List indexed documents |
 | `POST` | `/documents` | `X-API-Key` | Upload and index `.pdf`, `.md`, `.txt` (multipart, field `files`) |
 | `DELETE` | `/documents/{id}` | `X-API-Key` | Remove a document and its chunks |
-| `POST` | `/ask` | – (rate limited) | `{"question": "...", "top_k": 4}` → answer + sources |
+| `POST` | `/ask` | – (rate limited) | `{"question": "...", "top_k": 4, "history": [{"role": "user", "content": "..."}]}` → answer + sources |
+| `GET` | `/` | – | Chat interface |
 
 ```bash
 curl -X POST "$URL/documents" -H "X-API-Key: $KEY" -F "files=@guide.pdf" -F "files=@notes.md"
@@ -63,7 +75,7 @@ Design notes:
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env          # DATABASE_URL empty = in-memory store
-uvicorn app.main:app --reload # http://localhost:8000/docs
+uvicorn app.main:app --reload # chat: http://localhost:8000, API docs: /docs
 ```
 
 Tests: `pytest` (unit tests run offline with fake embeddings and a fake LLM). With a Postgres that has pgvector, `TEST_DATABASE_URL=postgresql://… pytest` also runs the integration tests.
@@ -108,6 +120,8 @@ API de questions-réponses sur vos propres documents. Vous envoyez des PDF, Mark
 
 **Fonctionnement :** les fichiers sont découpés en morceaux (LangChain), transformés en vecteurs par l'API d'embeddings d'OpenRouter (modèle multilingue gratuit, réduit à 1024 dimensions), puis stockés dans Neon avec pgvector. Aucun modèle ne tourne dans le conteneur : l'API tient dans environ 140 Mo, compatible avec le plan gratuit de Render. Une question est vectorisée, les passages les plus proches sont retrouvés (similarité cosinus), puis un LLM via OpenRouter rédige la réponse à partir de ces seuls passages. Si aucun passage n'est assez pertinent, l'API répond que l'information n'est pas dans les documents, sans appeler le LLM.
 
-**Lancer en local :** voir « Run locally » ci-dessus. `DATABASE_URL` vide = stockage en mémoire.
+**Interface :** ouvrez l'adresse du service. C'est une interface de chat façon ChatGPT, servie par l'API elle-même : discussions dans la barre latérale, citations cliquables, panneau Documents pour importer vos fichiers avec la clé d'administration, thème clair et sombre.
+
+**Lancer en local :** voir « Run locally » ci-dessus, puis ouvrez http://localhost:8000. `DATABASE_URL` vide = stockage en mémoire.
 
 **Déploiement GitOps :** un push sur `main` lance les tests (dont une vraie base pgvector), construit l'image Docker, la publie sur GHCR, puis inscrit le nouveau tag dans le dépôt `rag-docs-gitops`. Ce dépôt décrit l'état voulu ; son workflow fait tourner exactement cette image sur Render et vérifie que `/health` affiche la bonne version. Revenir en arrière = annuler le commit dans le dépôt GitOps.

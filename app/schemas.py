@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,9 +17,16 @@ class IngestResult(BaseModel):
     documents: list[DocumentOut]
 
 
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
 class AskIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     top_k: int | None = Field(default=None, ge=1, le=20)
+    # Previous turns of the conversation, oldest first; only the last few are used.
+    history: list[Turn] = Field(default_factory=list, max_length=20)
 
 
 class Source(BaseModel):

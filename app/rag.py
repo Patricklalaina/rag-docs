@@ -8,8 +8,9 @@ from dataclasses import dataclass
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from .store import Hit, VectorStore
 
@@ -26,11 +27,17 @@ Rules:
 - If the excerpts don't contain the answer, reply with exactly one sentence:
   "{NO_ANSWER_FR}" if the question is in French, otherwise "{NO_ANSWER_EN}"
 - Answer in the language of the question. Be concise: a short paragraph, or a list when there are several items.
+- Earlier messages are only there to understand follow-up questions ("and the second one?");
+  facts still have to come from the excerpts.
 
 Excerpts:
 {{context}}"""
 
-PROMPT = ChatPromptTemplate.from_messages([("system", SYSTEM_PROMPT), ("human", "{question}")])
+PROMPT = ChatPromptTemplate.from_messages(
+    [("system", SYSTEM_PROMPT), MessagesPlaceholder("history"), ("human", "{question}")]
+)
+
+MAX_HISTORY_TURNS = 6
 
 _THINK = re.compile(r"<think>[\s\S]*?</think>")
 
@@ -94,13 +101,26 @@ class RagPipeline:
         hits = self.store.search(vector, k or self.top_k)
         return [h for h in hits if h.score >= self.min_score]
 
-    def answer(self, question: str, k: int | None = None) -> Answer:
-        hits = self.retrieve(question, k)
+    @staticmethod
+    def _history_messages(history: list[tuple[str, str]]) -> list[BaseMessage]:
+        turns = history[-MAX_HISTORY_TURNS:]
+        return [HumanMessage(c) if role == "user" else AIMessage(c) for role, c in turns]
+
+    @staticmethod
+    def _search_query(question: str, history: list[tuple[str, str]]) -> str:
+        # A follow-up like "and the second one?" says little on its own: search
+        # with the previous question too.
+        previous = next((c for role, c in reversed(history) if role == "user"), "")
+        return f"{previous}\n{question}" if previous else question
+
+    def answer(self, question: str, k: int | None = None, history: list[tuple[str, str]] | None = None) -> Answer:
+        history = history or []
+        hits = self.retrieve(self._search_query(question, history), k)
         if not hits:
             # Nothing relevant: answer without spending an LLM call.
             return Answer(NO_ANSWER_FR if looks_french(question) else NO_ANSWER_EN, [], None)
 
-        inputs = {"context": format_context(hits), "question": question}
+        inputs = {"context": format_context(hits), "question": question, "history": self._history_messages(history)}
         # Free OpenRouter models occasionally return an empty message; another
         # attempt usually lands on a model that answers.
         for attempt in range(1, self.attempts + 1):
