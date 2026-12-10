@@ -1,0 +1,118 @@
+# CI: lint + tests on every push and pull request.
+# CD (main only): build the image, push it to GHCR, then record the new image
+# tag in the GitOps repository. Deploying is the GitOps repo's job, not this one.
+#
+# Setup (Settings → Secrets and variables → Actions):
+#   secret   GITOPS_TOKEN  fine-grained token with "Contents: read and write" on the gitops repo
+#   variable GITOPS_REPO   e.g. Patricklalaina/rag-docs-gitops
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Tests (unit + pgvector integration)
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: pytest -v
+
+  image:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ref
+        name: Image reference
+        run: |
+          repo="${GITHUB_REPOSITORY,,}"          # GHCR names must be lowercase
+          echo "image=ghcr.io/${repo}:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "latest=ghcr.io/${repo}:latest" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ steps.ref.outputs.image }}
+            ${{ steps.ref.outputs.latest }}
+          build-args: GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  promote:
+    needs: image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check GitOps settings
+        env:
+          GITOPS_REPO: ${{ vars.GITOPS_REPO }}
+          HAS_TOKEN: ${{ secrets.GITOPS_TOKEN != '' }}
+        run: |
+          [ -n "$GITOPS_REPO" ] || { echo "::error::Set the GITOPS_REPO repository variable"; exit 1; }
+          [ "$HAS_TOKEN" = "true" ] || { echo "::error::Set the GITOPS_TOKEN secret"; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.GITOPS_REPO }}
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
+      - name: Set the new image in render.yaml
+        working-directory: gitops
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          yq -i '(.services[] | select(.name == "rag-docs-api") | .image.url) = strenv(IMAGE)' render.yaml
+          git diff --stat
+      - name: Commit and push
+        working-directory: gitops
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        run: |
+          if git diff --quiet; then echo "Already at $IMAGE"; exit 0; fi
+          git config user.name "rag-docs-ci"
+          git config user.email "rag-docs-ci@users.noreply.github.com"
+          git commit -am "deploy(rag-docs-api): ${IMAGE##*:}" -m "Image: $IMAGE" -m "Source: $SOURCE"
+          git push

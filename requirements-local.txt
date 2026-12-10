@@ -1,0 +1,4 @@
+# Only for EMBEDDING_PROVIDER=local (embeddings computed in-process with ONNX).
+# Needs roughly 400 MB of RAM: more than Render's free instance comfortably gives.
+-r requirements.txt
+fastembed==0.9.1

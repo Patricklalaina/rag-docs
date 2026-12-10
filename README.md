@@ -1,0 +1,113 @@
+# RAG-Docs API
+
+Ask questions about your own documents. Upload PDF, Markdown or text files; answers come **only** from those documents and cite the passages they use.
+
+*Version française plus bas.*
+
+```mermaid
+flowchart LR
+  U[Client] -->|POST /documents| A[FastAPI]
+  A --> S[Split into chunks<br/>LangChain]
+  S --> E[Embeddings<br/>OpenRouter API]
+  E --> V[(Neon Postgres<br/>pgvector)]
+  U -->|POST /ask| A
+  A -->|embed question| E
+  E -->|top-k cosine search| V
+  V -->|excerpts| P[Prompt + LLM<br/>LangChain → OpenRouter]
+  P -->|answer + sources| U
+```
+
+## Stack
+
+| Part | Choice | Why |
+|---|---|---|
+| API | FastAPI | Typed endpoints, OpenAPI docs at `/docs` |
+| Orchestration | LangChain (`RecursiveCharacterTextSplitter`, `ChatPromptTemplate \| ChatOpenAI \| StrOutputParser`) | Standard building blocks, swappable LLM |
+| Embeddings | OpenRouter `/embeddings`, `nvidia/nemotron-3.5-embed-1b:free` (multilingual), truncated to 1024 d | No model in memory: the API runs in ~140 MB, inside Render's free 512 MB / 0.1 CPU. Optional local mode with fastembed |
+| Vector store | pgvector on Neon (HNSW, cosine) | Persistent and free; the Render free plan has no disk |
+| LLM | OpenRouter, `openrouter/free` | OpenAI-compatible API, any model by config |
+| Delivery | GitHub Actions → GHCR → GitOps repo → Render | Every release is a commit you can revert |
+
+## API
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | – | Status, deployed version, document count |
+| `GET` | `/documents` | – | List indexed documents |
+| `POST` | `/documents` | `X-API-Key` | Upload and index `.pdf`, `.md`, `.txt` (multipart, field `files`) |
+| `DELETE` | `/documents/{id}` | `X-API-Key` | Remove a document and its chunks |
+| `POST` | `/ask` | – (rate limited) | `{"question": "...", "top_k": 4}` → answer + sources |
+
+```bash
+curl -X POST "$URL/documents" -H "X-API-Key: $KEY" -F "files=@guide.pdf" -F "files=@notes.md"
+curl -X POST "$URL/ask" -H "Content-Type: application/json" -d '{"question": "How do I reset my password?"}'
+```
+
+```json
+{
+  "answer": "Open Settings, then Security, and choose Reset password [1].",
+  "sources": [{"ref": 1, "filename": "guide.pdf", "chunk_index": 3, "score": 0.71, "excerpt": "…"}],
+  "model": "openrouter/free"
+}
+```
+
+Design notes:
+- **Privacy:** the free NVIDIA embedding endpoint logs requests. Don't index confidential documents with it; switch `EMBEDDING_MODEL` to a paid model or use `EMBEDDING_PROVIDER=local` for that.
+- **Grounding:** the prompt allows only facts from the excerpts and asks for `[n]` citations. When no chunk passes `MIN_SCORE`, the API answers "not in the documents" **without calling the LLM**.
+- **Free-model resilience:** an empty LLM answer is retried once; `<think>` blocks from reasoning models are removed.
+- **Uploads are atomic per request:** every file is validated before anything is indexed.
+
+## Run locally
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env          # DATABASE_URL empty = in-memory store
+uvicorn app.main:app --reload # http://localhost:8000/docs
+```
+
+Tests: `pytest` (unit tests run offline with fake embeddings and a fake LLM). With a Postgres that has pgvector, `TEST_DATABASE_URL=postgresql://… pytest` also runs the integration tests.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `DATABASE_URL` | empty (in-memory) | Postgres with pgvector |
+| `OPENROUTER_API_KEY` | empty (`/ask` off) | |
+| `LLM_MODEL` | `openrouter/free` | Any OpenRouter model id |
+| `ADMIN_API_KEY` | empty (uploads off) | Required as `X-API-Key` for writes |
+| `EMBEDDING_PROVIDER` | `openrouter` | `local` = fastembed in-process (`pip install -r requirements-local.txt`, ~400 MB RAM) |
+| `EMBEDDING_MODEL` | `nvidia/nemotron-3.5-embed-1b:free` | Changing it requires re-indexing |
+| `EMBEDDING_DIMENSIONS` | `1024` | Matryoshka truncation + re-normalisation; `0` keeps the full size (HNSW index only up to 2000) |
+| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `150` | Characters |
+| `TOP_K` / `MIN_SCORE` | `4` / `0.25` | Retrieval |
+| `MAX_UPLOAD_MB` | `10` | Per file |
+| `ASK_RATE_LIMIT` | `10` | Questions per minute per IP |
+| `CORS_ORIGINS` | `*` | Comma-separated |
+
+## CI/CD and GitOps
+
+```mermaid
+flowchart LR
+  D[push to main] --> T[CI: ruff + pytest<br/>with pgvector service]
+  T --> B[Build image<br/>ghcr.io/…/rag-docs:sha-xxxxxxx]
+  B --> G[Commit new tag to<br/>rag-docs-gitops/render.yaml]
+  G --> R[Reconcile workflow:<br/>Render deploy hook + imgURL]
+  R --> H[Wait until /health<br/>reports that version]
+```
+
+- This repo never deploys. It builds an immutable image and **proposes the desired state** by committing the tag to [`rag-docs-gitops`](https://github.com/Patricklalaina/rag-docs-gitops).
+- The GitOps repo is the single source of truth: its workflow makes Render run exactly the declared image, then checks `/health` until the live `version` matches.
+- **Rollback:** `git revert` the deploy commit in `rag-docs-gitops`.
+
+---
+
+## Version française
+
+API de questions-réponses sur vos propres documents. Vous envoyez des PDF, Markdown ou fichiers texte ; les réponses viennent **uniquement** de ces documents et citent les passages utilisés (`[1]`, `[2]`…).
+
+**Fonctionnement :** les fichiers sont découpés en morceaux (LangChain), transformés en vecteurs par l'API d'embeddings d'OpenRouter (modèle multilingue gratuit, réduit à 1024 dimensions), puis stockés dans Neon avec pgvector. Aucun modèle ne tourne dans le conteneur : l'API tient dans environ 140 Mo, compatible avec le plan gratuit de Render. Une question est vectorisée, les passages les plus proches sont retrouvés (similarité cosinus), puis un LLM via OpenRouter rédige la réponse à partir de ces seuls passages. Si aucun passage n'est assez pertinent, l'API répond que l'information n'est pas dans les documents, sans appeler le LLM.
+
+**Lancer en local :** voir « Run locally » ci-dessus. `DATABASE_URL` vide = stockage en mémoire.
+
+**Déploiement GitOps :** un push sur `main` lance les tests (dont une vraie base pgvector), construit l'image Docker, la publie sur GHCR, puis inscrit le nouveau tag dans le dépôt `rag-docs-gitops`. Ce dépôt décrit l'état voulu ; son workflow fait tourner exactement cette image sur Render et vérifie que `/health` affiche la bonne version. Revenir en arrière = annuler le commit dans le dépôt GitOps.

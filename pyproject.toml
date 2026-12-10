@@ -1,0 +1,17 @@
+[project]
+name = "rag-docs"
+version = "1.0.0"
+description = "Question answering over your own documents: FastAPI, LangChain, pgvector, OpenRouter."
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["B008"]  # FastAPI's Depends()/File() defaults
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["pg: needs a Postgres with pgvector (TEST_DATABASE_URL)"]
