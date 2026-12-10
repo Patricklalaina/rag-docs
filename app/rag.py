@@ -96,9 +96,9 @@ class RagPipeline:
         self.attempts = attempts
         self.chain = PROMPT | llm | StrOutputParser()
 
-    def retrieve(self, question: str, k: int | None = None) -> list[Hit]:
+    def retrieve(self, question: str, k: int | None = None, session_id: str | None = None) -> list[Hit]:
         vector = self.embeddings.embed_query(question)
-        hits = self.store.search(vector, k or self.top_k)
+        hits = self.store.search(vector, k or self.top_k, session_id)
         return [h for h in hits if h.score >= self.min_score]
 
     @staticmethod
@@ -113,9 +113,15 @@ class RagPipeline:
         previous = next((c for role, c in reversed(history) if role == "user"), "")
         return f"{previous}\n{question}" if previous else question
 
-    def answer(self, question: str, k: int | None = None, history: list[tuple[str, str]] | None = None) -> Answer:
+    def answer(
+        self,
+        question: str,
+        k: int | None = None,
+        history: list[tuple[str, str]] | None = None,
+        session_id: str | None = None,
+    ) -> Answer:
         history = history or []
-        hits = self.retrieve(self._search_query(question, history), k)
+        hits = self.retrieve(self._search_query(question, history), k, session_id)
         if not hits:
             # Nothing relevant: answer without spending an LLM call.
             return Answer(NO_ANSWER_FR if looks_french(question) else NO_ANSWER_EN, [], None)

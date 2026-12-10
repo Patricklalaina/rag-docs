@@ -40,10 +40,18 @@ class Settings(BaseSettings):
     top_k: int = Field(default=4, ge=1, le=20)
     min_score: float = 0.25
 
-    # Uploads.
+    # Uploads to the shared demo base need the admin key ("X-API-Key").
     max_upload_mb: int = 10
-    # Required as "X-API-Key" to add or delete documents. Empty = writes are disabled.
     admin_api_key: str = ""
+
+    # Visitor trial space: anyone can upload a few small files without a key.
+    # They are visible only to that browser session and deleted after the TTL.
+    visitor_uploads: bool = True
+    visitor_max_files: int = 3
+    visitor_max_upload_mb: int = 2
+    visitor_ttl_minutes: int = 60
+    visitor_max_active_documents: int = 100  # across all visitors: protects the database
+    visitor_upload_rate_limit: int = 6  # uploads per IP per 10 minutes
 
     # Comma-separated browser origins allowed to call the API ("*" for any).
     cors_origins: str = "*"

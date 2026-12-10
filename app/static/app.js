@@ -6,6 +6,7 @@ const STORE_KEY = "ragdocs_conversations";
 const ACTIVE_KEY = "ragdocs_active";
 const API_KEY_KEY = "ragdocs_api_key";
 const THEME_KEY = "ragdocs_theme";
+const SESSION_KEY = "ragdocs_session";
 const HISTORY_TURNS = 6;
 
 const SUGGESTIONS = [
@@ -44,7 +45,29 @@ const state = {
   activeId: storage.get(ACTIVE_KEY, null),
   docs: [],
   sending: false,
+  // Defaults until /config answers.
+  config: { visitor_uploads: true, visitor_max_files: 3, visitor_max_upload_mb: 2, visitor_ttl_minutes: 60, admin_max_upload_mb: 10 },
+  target: "session", // where uploads go: "session" (trial space) or "shared" (demo base, admin only)
 };
+
+function uuidv4() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Random id for this browser: the server scopes trial uploads to it. */
+function sessionId() {
+  let id = storage.get(SESSION_KEY, null);
+  if (typeof id !== "string" || !/^[0-9a-f-]{36}$/i.test(id)) {
+    id = uuidv4();
+    storage.set(SESSION_KEY, id);
+  }
+  return id;
+}
 
 const active = () => state.conversations.find((c) => c.id === state.activeId) || null;
 const save = () => {
@@ -90,7 +113,8 @@ const fmtDate = (iso) =>
 
 // ── API ─────────────────────────────────────────────────────────────────────
 async function api(path, options = {}) {
-  const res = await fetch(path, options);
+  const headers = { "X-Session-Id": sessionId(), ...(options.headers || {}) };
+  const res = await fetch(path, { ...options, headers });
   let body = null;
   try {
     body = await res.json();
@@ -386,25 +410,23 @@ async function loadDocuments() {
   renderDocs();
 }
 
-function renderDocs() {
-  const n = state.docs.length;
-  $("#doc-count").textContent = n;
-  $("#docs-chip-label").textContent = plural(n, "document", "documents");
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
 
-  const list = $("#doc-list");
-  list.innerHTML = "";
-  if (n === 0) {
-    list.innerHTML = '<li class="doc-empty">Aucun document indexé.</li>';
-  }
-  for (const d of state.docs) {
-    const li = document.createElement("li");
-    li.className = "doc";
-    const ext = d.filename.includes(".") ? d.filename.split(".").pop().slice(0, 4) : "doc";
-    li.innerHTML =
-      `<span class="ext" aria-hidden="true">${escapeHtml(ext)}</span>` +
-      `<div class="doc-info"><p class="doc-name" style="margin:0">${escapeHtml(d.filename)}</p>` +
-      `<p class="doc-meta" style="margin:0">${plural(d.chunk_count, "passage", "passages")}, ajouté le ${fmtDate(d.created_at)}</p></div>`;
+function docItem(d) {
+  const li = document.createElement("li");
+  li.className = "doc" + (d.scope === "session" ? " mine" : "");
+  const ext = d.filename.includes(".") ? d.filename.split(".").pop().slice(0, 4) : "doc";
+  const when =
+    d.scope === "session" && d.expires_at
+      ? `<span class="expiry">supprimé à ${fmtTime(d.expires_at)}</span>`
+      : `ajouté le ${fmtDate(d.created_at)}`;
+  li.innerHTML =
+    `<span class="ext" aria-hidden="true">${escapeHtml(ext)}</span>` +
+    `<div class="doc-info"><p class="doc-name" style="margin:0">${escapeHtml(d.filename)}</p>` +
+    `<p class="doc-meta" style="margin:0">${plural(d.chunk_count, "passage", "passages")}, ${when}</p></div>`;
 
+  // Visitors can delete their own files; the demo base needs the admin key.
+  if (d.scope === "session" || apiKey()) {
     const del = document.createElement("button");
     del.type = "button";
     del.className = "icon-btn del";
@@ -423,12 +445,57 @@ function renderDocs() {
       deleteDocument(d);
     });
     li.append(del);
-    list.append(li);
   }
+  return li;
+}
+
+function renderDocs() {
+  const n = state.docs.length;
+  $("#doc-count").textContent = n;
+  $("#docs-chip-label").textContent = plural(n, "document", "documents");
+
+  const mine = state.docs.filter((d) => d.scope === "session");
+  const shared = state.docs.filter((d) => d.scope !== "session");
+
+  $("#mine-section").hidden = mine.length === 0;
+  const mineList = $("#mine-list");
+  mineList.innerHTML = "";
+  mine.forEach((d) => mineList.append(docItem(d)));
+
+  const sharedList = $("#shared-list");
+  sharedList.innerHTML = "";
+  if (shared.length === 0) sharedList.innerHTML = '<li class="doc-empty">La base de démo est vide pour l\'instant.</li>';
+  shared.forEach((d) => sharedList.append(docItem(d)));
+
+  renderUploadArea();
 
   // The empty state shows a call to action when there is nothing to search.
   const noDocs = document.querySelector("#no-docs");
   if (noDocs) noDocs.hidden = n > 0;
+}
+
+function renderUploadArea() {
+  const admin = !!apiKey();
+  const c = state.config;
+  if (!admin) state.target = "session";
+  const toShared = state.target === "shared";
+
+  $("#target-switch").hidden = !admin || !c.visitor_uploads;
+  if (admin && !c.visitor_uploads) state.target = "shared";
+  document.querySelectorAll("#target-switch [data-target]").forEach((b) =>
+    b.setAttribute("aria-checked", String(b.dataset.target === state.target)),
+  );
+
+  const canUpload = admin || c.visitor_uploads;
+  $("#dropzone").hidden = !canUpload;
+  const mb = toShared ? c.admin_max_upload_mb : c.visitor_max_upload_mb;
+  $("#drop-help").textContent = `ou cliquez pour choisir. PDF, Markdown ou texte, ${mb}\u00a0Mo max.`;
+  $("#trial-note").textContent = !canUpload
+    ? "Les ajouts de documents sont réservés au propriétaire de la démo."
+    : toShared
+      ? "Ajout à la base de démo : visible par tous les visiteurs."
+      : `Votre espace d'essai : jusqu'à ${c.visitor_max_files} fichiers, visibles seulement dans ce navigateur ` +
+        `et supprimés automatiquement après ${c.visitor_ttl_minutes} min. N'importez pas de documents confidentiels.`;
 }
 
 function apiKey() {
@@ -441,36 +508,91 @@ function setStatus(text, kind) {
   el.className = "small " + (kind || "");
 }
 
+function uploadError(err, toShared) {
+  const c = state.config;
+  switch (err.status) {
+    case 401:
+      return "Clé d'administration incorrecte.";
+    case 400:
+      return "Session invalide : rechargez la page puis réessayez.";
+    case 403:
+      return "Les ajouts sont réservés au propriétaire de la démo.";
+    case 409:
+      return `Votre espace d'essai est plein (${c.visitor_max_files} fichiers). Supprimez-en un pour en ajouter un autre.`;
+    case 413:
+      return `Fichier trop volumineux : ${toShared ? c.admin_max_upload_mb : c.visitor_max_upload_mb}\u00a0Mo maximum.`;
+    case 415:
+      return /no text/i.test(err.message)
+        ? "Ce fichier ne contient pas de texte lisible (un PDF scanné doit d'abord passer par l'OCR)."
+        : "Format non pris en charge : PDF, Markdown ou texte uniquement.";
+    case 429:
+      return "Trop d'envois depuis votre connexion. Réessayez dans quelques minutes.";
+    case 502:
+      return "L'indexation a échoué (service d'embeddings indisponible). Réessayez dans un instant.";
+    case 503:
+      return "La démo est très sollicitée en ce moment. Réessayez plus tard.";
+    default:
+      return err.status ? "L'envoi a échoué. Réessayez." : "Le serveur ne répond pas. Réessayez dans une minute.";
+  }
+}
+
 async function uploadFiles(files) {
   if (!files.length) return;
-  if (!apiKey()) {
-    setStatus("Enregistrez d'abord la clé d'administration.", "err");
-    $("#api-key").focus();
+  const toShared = state.target === "shared" && !!apiKey();
+  const c = state.config;
+
+  // Check the visitor limits here too, to answer instantly.
+  if (!toShared) {
+    const mine = state.docs.filter((d) => d.scope === "session").length;
+    if (mine + files.length > c.visitor_max_files) {
+      const left = Math.max(c.visitor_max_files - mine, 0);
+      setStatus(
+        left
+          ? `Vous pouvez encore ajouter ${plural(left, "fichier", "fichiers")} (${c.visitor_max_files} maximum).`
+          : `Votre espace d'essai est plein (${c.visitor_max_files} fichiers). Supprimez-en un pour en ajouter un autre.`,
+        "err",
+      );
+      return;
+    }
+  }
+  const maxBytes = (toShared ? c.admin_max_upload_mb : c.visitor_max_upload_mb) * 1024 * 1024;
+  const tooBig = files.find((f) => f.size > maxBytes);
+  if (tooBig) {
+    setStatus(`« ${tooBig.name} » dépasse ${maxBytes / 1024 / 1024}\u00a0Mo.`, "err");
     return;
   }
+
   const form = new FormData();
   for (const f of files) form.append("files", f);
   setStatus(`Indexation de ${plural(files.length, "fichier", "fichiers")}…`);
   try {
-    const res = await api("/documents", { method: "POST", headers: { "X-API-Key": apiKey() }, body: form });
+    const res = await api("/documents", {
+      method: "POST",
+      headers: toShared ? { "X-API-Key": apiKey() } : {},
+      body: form,
+    });
     const chunks = res.documents.reduce((s, d) => s + d.chunk_count, 0);
-    setStatus(`${plural(res.documents.length, "document ajouté", "documents ajoutés")} (${plural(chunks, "passage", "passages")}).`, "ok");
+    setStatus(
+      `${plural(res.documents.length, "document ajouté", "documents ajoutés")} (${plural(chunks, "passage", "passages")}).` +
+        (toShared ? "" : " Vous pouvez poser vos questions."),
+      "ok",
+    );
     await loadDocuments();
     if (!active()) renderThread();
   } catch (err) {
-    setStatus(
-      err.status === 401 ? "Clé d'administration incorrecte." : err.message || "L'envoi a échoué. Réessayez.",
-      "err",
-    );
+    setStatus(uploadError(err, toShared), "err");
   }
 }
 
 async function deleteDocument(doc) {
   try {
-    await api(`/documents/${encodeURIComponent(doc.id)}`, { method: "DELETE", headers: { "X-API-Key": apiKey() } });
+    await api(`/documents/${encodeURIComponent(doc.id)}`, {
+      method: "DELETE",
+      headers: apiKey() ? { "X-API-Key": apiKey() } : {},
+    });
     setStatus(`« ${doc.filename} » supprimé.`, "ok");
   } catch (err) {
-    setStatus(err.status === 401 ? "Clé d'administration incorrecte." : err.message, "err");
+    setStatus(err.status === 401 ? "Clé d'administration incorrecte." : "La suppression a échoué. Réessayez.", "err");
   }
   await loadDocuments();
 }
@@ -570,11 +692,24 @@ function init() {
   const keyInput = $("#api-key");
   keyInput.value = apiKey();
   $("#save-key").addEventListener("click", () => {
-    storage.set(API_KEY_KEY, keyInput.value.trim());
-    $("#key-status").textContent = keyInput.value.trim()
-      ? "Clé enregistrée dans ce navigateur."
-      : "Clé effacée. Les ajouts et suppressions sont désactivés.";
+    const key = keyInput.value.trim();
+    storage.set(API_KEY_KEY, key);
+    state.target = key ? "shared" : "session";
+    $("#key-status").textContent = key
+      ? "Clé enregistrée dans ce navigateur. Vos ajouts vont dans la base de démo."
+      : "Clé effacée : vous êtes en mode visiteur.";
+    renderDocs();
   });
+  if (apiKey()) {
+    state.target = "shared";
+    $("#admin").open = true;
+  }
+  document.querySelectorAll("#target-switch [data-target]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.target = b.dataset.target;
+      renderUploadArea();
+    }),
+  );
 
   // Upload: picker + drag and drop
   const drop = $("#dropzone");
@@ -598,6 +733,12 @@ function init() {
   if (!active()) state.activeId = null;
   render();
   loadDocuments().then(() => !active() && renderThread());
+  api("/config")
+    .then((c) => {
+      state.config = { ...state.config, ...c };
+      renderUploadArea();
+    })
+    .catch(() => {});
   api("/health")
     .then((h) => ($("#version").textContent = `Version ${String(h.version).slice(0, 7)}`))
     .catch(() => {});

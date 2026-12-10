@@ -68,7 +68,9 @@ def client(make_client):
     return make_client()
 
 
-def upload(client, name, content, key=API_KEY, ctype="text/markdown"):
+def upload(client, name, content, key=API_KEY, ctype="text/markdown", session=None):
     data = content if isinstance(content, bytes) else content.encode()
     headers = {"X-API-Key": key} if key else {}
+    if session:
+        headers["X-Session-Id"] = session
     return client.post("/documents", files=[("files", (name, data, ctype))], headers=headers)

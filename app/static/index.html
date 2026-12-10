@@ -88,29 +88,40 @@
       </div>
 
       <div class="drawer-body">
-        <section class="card">
+        <section id="upload-section">
+          <div class="target" id="target-switch" role="radiogroup" aria-label="Où ajouter les fichiers" hidden>
+            <button type="button" role="radio" aria-checked="true" data-target="session">Mon espace d'essai</button>
+            <button type="button" role="radio" aria-checked="false" data-target="shared">Base de démo</button>
+          </div>
+          <label class="dropzone" id="dropzone" for="files">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+            <span class="drop-title">Déposez vos fichiers ici</span>
+            <span class="small muted" id="drop-help">ou cliquez pour choisir. PDF, Markdown ou texte.</span>
+            <input id="files" type="file" multiple accept=".pdf,.md,.txt" class="sr-only">
+          </label>
+          <p class="small muted" id="trial-note"></p>
+          <p class="small" id="upload-status" role="status"></p>
+        </section>
+
+        <section id="mine-section" hidden>
+          <h3 class="list-title">Vos documents</h3>
+          <ul class="doc-list" id="mine-list"></ul>
+        </section>
+
+        <section>
+          <h3 class="list-title">Base de démo</h3>
+          <ul class="doc-list" id="shared-list"></ul>
+        </section>
+
+        <details class="card admin" id="admin">
+          <summary>Administration</summary>
           <label for="api-key" class="label">Clé d'administration</label>
           <div class="row">
             <input id="api-key" type="password" autocomplete="off" placeholder="X-API-Key">
             <button class="btn btn-soft" id="save-key" type="button">Enregistrer</button>
           </div>
-          <p class="small muted" id="key-status">Nécessaire pour ajouter ou supprimer des documents. Elle reste dans ce navigateur.</p>
-        </section>
-
-        <section>
-          <label class="dropzone" id="dropzone" for="files">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-            <span class="drop-title">Déposez vos fichiers ici</span>
-            <span class="small muted">ou cliquez pour choisir. PDF, Markdown ou texte, 10 Mo max.</span>
-            <input id="files" type="file" multiple accept=".pdf,.md,.txt" class="sr-only">
-          </label>
-          <p class="small" id="upload-status" role="status"></p>
-        </section>
-
-        <section>
-          <h3 class="list-title">Indexés</h3>
-          <ul class="doc-list" id="doc-list"></ul>
-        </section>
+          <p class="small muted" id="key-status">Réservé au propriétaire : permet de gérer la base de démo. La clé reste dans ce navigateur.</p>
+        </details>
       </div>
     </aside>
   </div>
@@ -122,7 +133,7 @@
       <p class="muted">Posez une question : je cherche la réponse dans vos documents et je cite mes sources.</p>
       <div class="suggestions" id="suggestions"></div>
       <div class="no-docs card" id="no-docs" hidden>
-        <p><strong>Aucun document pour l'instant.</strong> Ajoutez des PDF, Markdown ou fichiers texte pour commencer.</p>
+        <p><strong>Testez avec vos propres fichiers.</strong> Ajoutez un PDF, un Markdown ou un fichier texte : il reste privé à ce navigateur et disparaît tout seul.</p>
         <button class="btn btn-primary" type="button" data-open-docs>Ajouter des documents</button>
       </div>
     </div>

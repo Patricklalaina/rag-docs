@@ -34,24 +34,39 @@ Open the service URL (`/`): a ChatGPT-style interface, in French, served by the 
 
 - Conversations in the sidebar, kept in the browser (localStorage); follow-up questions send the last turns as context.
 - Answers render `[n]` citations as buttons that open the matching excerpt; sources are listed under each answer.
-- **Documents** panel: save the admin key once, then drag and drop PDF, Markdown or text files; list and delete documents.
+- **Documents** panel: any visitor can drop PDF, Markdown or text files into a private trial space (see below). With the admin key saved, a switch sends uploads to the shared demo base instead.
 - Light and dark themes, same blue-and-white design system as the portfolio; works on phones.
 
 Plain HTML, CSS and an ES module in `app/static/`, no build step. Fonts are self-hosted (Figtree, Bricolage Grotesque, SIL OFL).
+
+## Visitor trial space
+
+Visitors can test the service with their own files, no key needed:
+
+- The browser generates a random session id (a UUID kept in localStorage) and sends it as `X-Session-Id` on every call.
+- Documents uploaded without the admin key belong to that session. They are searched only for that session, listed only to it, and deleted after `VISITOR_TTL_MINUTES` (expired rows are swept every 5 minutes).
+- Limits: `VISITOR_MAX_FILES` files of `VISITOR_MAX_UPLOAD_MB` each per session, `VISITOR_UPLOAD_RATE_LIMIT` upload requests per minute per IP, and at most `VISITOR_MAX_ACTIVE_DOCUMENTS` trial documents on the whole service.
+- The **shared demo base** (uploads with `X-API-Key`) is visible to everyone and never expires. Only the admin key can delete from it.
+- Set `VISITOR_UPLOADS=false` to turn trial uploads off.
+
+The session id is not an account: anyone who has it can read that session's files. That is acceptable for a demo that warns visitors not to upload confidential documents.
 
 ## API
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `GET` | `/health` | – | Status, deployed version, document count |
-| `GET` | `/documents` | – | List indexed documents |
-| `POST` | `/documents` | `X-API-Key` | Upload and index `.pdf`, `.md`, `.txt` (multipart, field `files`) |
-| `DELETE` | `/documents/{id}` | `X-API-Key` | Remove a document and its chunks |
-| `POST` | `/ask` | – (rate limited) | `{"question": "...", "top_k": 4, "history": [{"role": "user", "content": "..."}]}` → answer + sources |
+| `GET` | `/config` | – | Upload limits the interface shows |
+| `GET` | `/documents` | `X-Session-Id` optional | Shared documents, plus the caller's trial documents (`scope`, `expires_at`) |
+| `POST` | `/documents` | `X-API-Key` (shared base) or `X-Session-Id` (trial space) | Upload and index `.pdf`, `.md`, `.txt` (multipart, field `files`) |
+| `DELETE` | `/documents/{id}` | `X-API-Key`, or `X-Session-Id` for your own trial document | Remove a document and its chunks |
+| `POST` | `/ask` | `X-Session-Id` optional (rate limited) | `{"question": "...", "top_k": 4, "history": [{"role": "user", "content": "..."}]}` → answer + sources |
 | `GET` | `/` | – | Chat interface |
 
 ```bash
 curl -X POST "$URL/documents" -H "X-API-Key: $KEY" -F "files=@guide.pdf" -F "files=@notes.md"
+SID=$(python -c "import uuid; print(uuid.uuid4())")   # or try it as a visitor
+curl -X POST "$URL/documents" -H "X-Session-Id: $SID" -F "files=@notes.md"
 curl -X POST "$URL/ask" -H "Content-Type: application/json" -d '{"question": "How do I reset my password?"}'
 ```
 
@@ -62,6 +77,8 @@ curl -X POST "$URL/ask" -H "Content-Type: application/json" -d '{"question": "Ho
   "model": "openrouter/free"
 }
 ```
+
+Upload errors: `401` wrong admin key, `400` missing or invalid session id, `403` visitor uploads off, `409` trial space full, `413` file too large, `415` unsupported or empty file, `429` too many uploads, `502` embedding service failed, `503` too many trial documents on the service.
 
 Design notes:
 - **Privacy:** the free NVIDIA embedding endpoint logs requests. Don't index confidential documents with it; switch `EMBEDDING_MODEL` to a paid model or use `EMBEDDING_PROVIDER=local` for that.
@@ -87,13 +104,18 @@ Tests: `pytest` (unit tests run offline with fake embeddings and a fake LLM). Wi
 | `DATABASE_URL` | empty (in-memory) | Postgres with pgvector |
 | `OPENROUTER_API_KEY` | empty (`/ask` off) | |
 | `LLM_MODEL` | `openrouter/free` | Any OpenRouter model id |
-| `ADMIN_API_KEY` | empty (uploads off) | Required as `X-API-Key` for writes |
+| `ADMIN_API_KEY` | empty | `X-API-Key` for the shared demo base |
 | `EMBEDDING_PROVIDER` | `openrouter` | `local` = fastembed in-process (`pip install -r requirements-local.txt`, ~400 MB RAM) |
 | `EMBEDDING_MODEL` | `nvidia/nemotron-3.5-embed-1b:free` | Changing it requires re-indexing |
 | `EMBEDDING_DIMENSIONS` | `1024` | Matryoshka truncation + re-normalisation; `0` keeps the full size (HNSW index only up to 2000) |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `1000` / `150` | Characters |
 | `TOP_K` / `MIN_SCORE` | `4` / `0.25` | Retrieval |
-| `MAX_UPLOAD_MB` | `10` | Per file |
+| `MAX_UPLOAD_MB` | `10` | Per file, admin uploads |
+| `VISITOR_UPLOADS` | `true` | Trial space on or off |
+| `VISITOR_MAX_FILES` / `VISITOR_MAX_UPLOAD_MB` | `3` / `2` | Per session, per file |
+| `VISITOR_TTL_MINUTES` | `60` | Lifetime of trial documents |
+| `VISITOR_MAX_ACTIVE_DOCUMENTS` | `100` | Trial documents on the whole service |
+| `VISITOR_UPLOAD_RATE_LIMIT` | `6` | Upload requests per minute per IP |
 | `ASK_RATE_LIMIT` | `10` | Questions per minute per IP |
 | `CORS_ORIGINS` | `*` | Comma-separated |
 
@@ -120,7 +142,9 @@ API de questions-réponses sur vos propres documents. Vous envoyez des PDF, Mark
 
 **Fonctionnement :** les fichiers sont découpés en morceaux (LangChain), transformés en vecteurs par l'API d'embeddings d'OpenRouter (modèle multilingue gratuit, réduit à 1024 dimensions), puis stockés dans Neon avec pgvector. Aucun modèle ne tourne dans le conteneur : l'API tient dans environ 140 Mo, compatible avec le plan gratuit de Render. Une question est vectorisée, les passages les plus proches sont retrouvés (similarité cosinus), puis un LLM via OpenRouter rédige la réponse à partir de ces seuls passages. Si aucun passage n'est assez pertinent, l'API répond que l'information n'est pas dans les documents, sans appeler le LLM.
 
-**Interface :** ouvrez l'adresse du service. C'est une interface de chat façon ChatGPT, servie par l'API elle-même : discussions dans la barre latérale, citations cliquables, panneau Documents pour importer vos fichiers avec la clé d'administration, thème clair et sombre.
+**Interface :** ouvrez l'adresse du service. C'est une interface de chat façon ChatGPT, servie par l'API elle-même : discussions dans la barre latérale, citations cliquables, panneau Documents, thème clair et sombre.
+
+**Espace d'essai des visiteurs :** chaque visiteur peut importer ses propres fichiers sans clé. Le navigateur crée un identifiant de session aléatoire, envoyé dans l'en-tête `X-Session-Id`. Ces documents ne sont visibles et interrogeables que dans cette session, et sont supprimés après 60 minutes. Limites par défaut : 3 fichiers de 2 Mo par session, 6 envois par minute et par adresse IP, 100 documents d'essai au total. La **base de démo** commune, visible par tous, n'est modifiable qu'avec la clé d'administration (`ADMIN_API_KEY`), à saisir dans la section « Administration » du panneau. `VISITOR_UPLOADS=false` désactive l'espace d'essai.
 
 **Lancer en local :** voir « Run locally » ci-dessus, puis ouvrez http://localhost:8000. `DATABASE_URL` vide = stockage en mémoire.
 

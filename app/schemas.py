@@ -11,6 +11,8 @@ class DocumentOut(BaseModel):
     size_bytes: int
     chunk_count: int
     created_at: datetime
+    scope: Literal["shared", "session"] = Field(description="shared = demo base; session = this visitor's trial upload")
+    expires_at: datetime | None = None
 
 
 class IngestResult(BaseModel):
@@ -49,3 +51,12 @@ class Health(BaseModel):
     version: str
     store: str
     documents: int
+
+
+class PublicConfig(BaseModel):
+    visitor_uploads: bool
+    visitor_max_files: int
+    visitor_max_upload_mb: int
+    visitor_ttl_minutes: int
+    admin_max_upload_mb: int
+    allowed_extensions: list[str]

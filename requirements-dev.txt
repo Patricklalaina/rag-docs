@@ -1,4 +1,6 @@
--r requirements-local.txt
+# Tests run against the production dependencies only, so a missing runtime
+# package fails CI instead of production.
+-r requirements.txt
 pytest==9.2.0
 httpx==0.29.0
 ruff==0.17.6

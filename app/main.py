@@ -6,12 +6,14 @@ import logging
 import secrets
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Security, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Security, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import APIKeyHeader
@@ -23,7 +25,7 @@ from . import __version__
 from .config import Settings, get_settings
 from .loaders import ALLOWED_EXTENSIONS, UnsupportedFile, extension_of, extract_text, split_text
 from .rag import EmptyAnswer, RagPipeline
-from .schemas import AskIn, AskOut, DocumentOut, Health, IngestResult, Source
+from .schemas import AskIn, AskOut, DocumentOut, Health, IngestResult, PublicConfig, Source
 from .store import InMemoryStore, PgVectorStore, StoredDocument, VectorStore
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -34,6 +36,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 # Declared as a security scheme so Swagger (/docs) shows an "Authorize" button.
 # Module level: annotations are resolved from module globals.
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+# Random UUID the chat UI keeps per browser: scopes a visitor's trial documents.
+SessionHeader = Annotated[str | None, Header(alias="X-Session-Id")]
 
 
 def build_embeddings(settings: Settings) -> Embeddings:
@@ -125,8 +130,9 @@ def create_app(
         title="RAG-Docs API",
         version=__version__,
         description=(
-            "Upload PDF, Markdown or text files, then ask questions. Answers come only from your documents "
-            "and cite the passages they use. Writes need the `X-API-Key` header."
+            "Upload PDF, Markdown or text files, then ask questions. Answers come only from the documents "
+            "and cite the passages they use. The admin key (`X-API-Key`) manages the shared demo base; visitors "
+            "get a temporary trial space per browser session (`X-Session-Id`)."
         ),
         lifespan=lifespan,
     )
@@ -136,30 +142,66 @@ def create_app(
 
     # ── Dependencies ──────────────────────────────────────────────────────────
 
-    def require_api_key(x_api_key: Annotated[str | None, Security(api_key_header)] = None) -> None:
-        if not settings.admin_api_key:
-            raise HTTPException(503, "Uploads are disabled: ADMIN_API_KEY is not set on the server.")
-        if not x_api_key or not secrets.compare_digest(x_api_key, settings.admin_api_key):
-            raise HTTPException(401, "Missing or wrong X-API-Key header.")
+    def is_admin(key: str | None) -> bool:
+        return bool(settings.admin_api_key and key and secrets.compare_digest(key, settings.admin_api_key))
+
+    def session_of(x_session_id: str | None) -> str | None:
+        """The visitor's browser session, if the header holds a valid UUID."""
+        if not x_session_id:
+            return None
+        try:
+            return str(uuid.UUID(x_session_id))
+        except ValueError:
+            return None
+
+    def client_ip(request: Request) -> str:
+        # Behind Render's proxy the client IP is the first X-Forwarded-For entry.
+        fwd = request.headers.get("x-forwarded-for", "")
+        return fwd.split(",")[0].strip() or (request.client.host if request.client else "unknown")
 
     hits: dict[str, deque[float]] = defaultdict(deque)
     hits_lock = threading.Lock()
 
-    def rate_limit(request: Request) -> None:
-        # Behind Render's proxy the client IP is the first X-Forwarded-For entry.
-        fwd = request.headers.get("x-forwarded-for", "")
-        ip = fwd.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+    def over_limit(bucket: str, limit: int, window_s: float) -> bool:
         now = time.monotonic()
         with hits_lock:
-            q = hits[ip]
-            while q and now - q[0] > 60:
+            q = hits[bucket]
+            while q and now - q[0] > window_s:
                 q.popleft()
-            if len(q) >= settings.ask_rate_limit:
-                raise HTTPException(429, "Too many questions. Wait a minute and try again.")
+            if len(q) >= limit:
+                return True
             q.append(now)
+            return False
+
+    def rate_limit(request: Request) -> None:
+        if over_limit(f"ask:{client_ip(request)}", settings.ask_rate_limit, 60):
+            raise HTTPException(429, "Too many questions. Wait a minute and try again.")
+
+    last_purge = [0.0]
+
+    def purge_expired(st: VectorStore) -> None:
+        # Visitor documents expire; sweep at most every 5 minutes, on traffic.
+        now = time.monotonic()
+        if now - last_purge[0] < 300:
+            return
+        last_purge[0] = now
+        try:
+            if removed := st.purge_expired():
+                log.info("Removed %d expired visitor documents", removed)
+        except Exception:
+            log.exception("Purging expired documents failed")
 
     def to_out(d: StoredDocument) -> DocumentOut:
-        return DocumentOut(**d.__dict__)
+        return DocumentOut(
+            id=d.id,
+            filename=d.filename,
+            content_type=d.content_type,
+            size_bytes=d.size_bytes,
+            chunk_count=d.chunk_count,
+            created_at=d.created_at,
+            scope="session" if d.session_id else "shared",
+            expires_at=d.expires_at,
+        )
 
     # ── Chat UI (static files, same origin as the API: no CORS needed) ────────
 
@@ -176,27 +218,77 @@ def create_app(
         st: VectorStore = request.app.state.store
         return Health(status="ok", version=settings.app_git_sha, store=st.name, documents=st.count_documents())
 
+    @app.get("/config", response_model=PublicConfig, tags=["system"], summary="Upload limits shown by the chat UI")
+    def public_config() -> PublicConfig:
+        return PublicConfig(
+            visitor_uploads=settings.visitor_uploads,
+            visitor_max_files=settings.visitor_max_files,
+            visitor_max_upload_mb=settings.visitor_max_upload_mb,
+            visitor_ttl_minutes=settings.visitor_ttl_minutes,
+            admin_max_upload_mb=settings.max_upload_mb,
+            allowed_extensions=sorted(ALLOWED_EXTENSIONS),
+        )
+
     @app.get("/documents", response_model=list[DocumentOut], tags=["documents"])
-    def list_documents(request: Request) -> list[DocumentOut]:
-        return [to_out(d) for d in request.app.state.store.list_documents()]
+    def list_documents(request: Request, x_session_id: SessionHeader = None) -> list[DocumentOut]:
+        st: VectorStore = request.app.state.store
+        purge_expired(st)
+        return [to_out(d) for d in st.list_documents(session_of(x_session_id))]
 
     @app.post(
         "/documents",
         response_model=IngestResult,
         status_code=201,
         tags=["documents"],
-        dependencies=[Depends(require_api_key)],
         summary="Upload and index documents (.pdf, .md, .txt)",
+        description=(
+            "With a valid `X-API-Key`: added to the shared demo base. Without it: added to the visitor's own "
+            "trial space (`X-Session-Id` header), with size and count limits, deleted automatically."
+        ),
     )
-    def upload_documents(request: Request, files: Annotated[list[UploadFile], File()]) -> IngestResult:
-        max_bytes = settings.max_upload_mb * 1024 * 1024
+    def upload_documents(
+        request: Request,
+        files: Annotated[list[UploadFile], File()],
+        x_api_key: Annotated[str | None, Security(api_key_header)] = None,
+        x_session_id: SessionHeader = None,
+    ) -> IngestResult:
+        st: VectorStore = request.app.state.store
+        admin = is_admin(x_api_key)
+        session = None
+        expires_at = None
+
+        if not admin:
+            if x_api_key:
+                raise HTTPException(401, "Wrong X-API-Key header.")
+            if not settings.visitor_uploads:
+                raise HTTPException(403, "Uploads need the admin key (X-API-Key) on this server.")
+            session = session_of(x_session_id)
+            if not session:
+                raise HTTPException(400, "Visitor uploads need an X-Session-Id header (a UUID).")
+            purge_expired(st)
+            if over_limit(f"upload:{client_ip(request)}", settings.visitor_upload_rate_limit, 600):
+                raise HTTPException(429, "Too many uploads from this address. Try again in a few minutes.")
+            have = st.count_session_documents(session)
+            if have + len(files) > settings.visitor_max_files:
+                left = max(settings.visitor_max_files - have, 0)
+                raise HTTPException(
+                    409,
+                    f"Trial spaces hold {settings.visitor_max_files} documents at most "
+                    f"({left} left). Delete one to add another.",
+                )
+            if st.count_session_documents() + len(files) > settings.visitor_max_active_documents:
+                raise HTTPException(503, "The demo is busy right now: too many trial documents. Try again later.")
+            expires_at = datetime.now(UTC) + timedelta(minutes=settings.visitor_ttl_minutes)
+
+        limit_mb = settings.max_upload_mb if admin else settings.visitor_max_upload_mb
+        max_bytes = limit_mb * 1024 * 1024
         prepared = []
         # Validate everything first so one bad file doesn't leave half a batch indexed.
         for f in files:
             name = f.filename or "untitled"
             data = f.file.read(max_bytes + 1)
             if len(data) > max_bytes:
-                raise HTTPException(413, f"'{name}' is larger than {settings.max_upload_mb} MB.")
+                raise HTTPException(413, f"'{name}' is larger than {limit_mb} MB.")
             try:
                 text = extract_text(name, data)
             except UnsupportedFile as exc:
@@ -205,29 +297,43 @@ def create_app(
             prepared.append((name, ALLOWED_EXTENSIONS[extension_of(name)], len(data), chunks))
 
         emb: Embeddings = request.app.state.embeddings
-        st: VectorStore = request.app.state.store
         stored = []
         for name, ctype, size, chunks in prepared:
-            vectors = emb.embed_documents(chunks)
-            stored.append(st.add_document(name, ctype, size, chunks, vectors))
-            log.info("Indexed %s: %d chunks", name, len(chunks))
+            try:
+                vectors = emb.embed_documents(chunks)
+            except Exception as exc:
+                log.exception("Embedding %s failed", name)
+                raise HTTPException(
+                    502, f"'{name}' could not be indexed: the embedding service failed. Try again in a moment."
+                ) from exc
+            stored.append(st.add_document(name, ctype, size, chunks, vectors, session, expires_at))
+            log.info("Indexed %s: %d chunks (%s)", name, len(chunks), "session" if session else "shared")
         return IngestResult(documents=[to_out(d) for d in stored])
 
-    @app.delete(
-        "/documents/{document_id}", status_code=204, tags=["documents"], dependencies=[Depends(require_api_key)]
-    )
-    def delete_document(request: Request, document_id: str) -> None:
-        if not request.app.state.store.delete_document(document_id):
+    @app.delete("/documents/{document_id}", status_code=204, tags=["documents"])
+    def delete_document(
+        request: Request,
+        document_id: str,
+        x_api_key: Annotated[str | None, Security(api_key_header)] = None,
+        x_session_id: SessionHeader = None,
+    ) -> None:
+        st: VectorStore = request.app.state.store
+        doc = st.get_document(document_id)
+        session = session_of(x_session_id)
+        if doc is None or (doc.session_id and doc.session_id != session and not is_admin(x_api_key)):
             raise HTTPException(404, "No document with this id.")
+        if doc.session_id is None and not is_admin(x_api_key):
+            raise HTTPException(401, "Deleting a shared document needs the X-API-Key header.")
+        st.delete_document(document_id)
 
     @app.post("/ask", response_model=AskOut, tags=["questions"], dependencies=[Depends(rate_limit)])
-    def ask(request: Request, body: AskIn) -> AskOut:
+    def ask(request: Request, body: AskIn, x_session_id: SessionHeader = None) -> AskOut:
         pipeline: RagPipeline | None = request.app.state.pipeline
         if pipeline is None:
             raise HTTPException(503, "Questions are disabled: OPENROUTER_API_KEY is not set on the server.")
         try:
             history = [(t.role, t.content) for t in body.history]
-            result = pipeline.answer(body.question.strip(), body.top_k, history)
+            result = pipeline.answer(body.question.strip(), body.top_k, history, session_of(x_session_id))
         except EmptyAnswer as exc:
             raise HTTPException(502, "The language model returned an empty answer. Try again.") from exc
         except Exception as exc:

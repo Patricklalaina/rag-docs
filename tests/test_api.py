@@ -1,6 +1,8 @@
 from app.rag import NO_ANSWER_EN, NO_ANSWER_FR
 from tests.conftest import upload
 
+SESSION_A = "11111111-1111-4111-8111-111111111111"
+SESSION_B = "22222222-2222-4222-8222-222222222222"
 GEO = "# Europe\n\nRome is the capital of Italy. Paris is the capital of France. Berlin is in Germany."
 
 
@@ -10,16 +12,21 @@ def test_health(client):
     assert r.json() == {"status": "ok", "version": "dev", "store": "memory", "documents": 0}
 
 
-def test_upload_needs_api_key(client):
-    assert upload(client, "geo.md", GEO, key=None).status_code == 401
+def test_wrong_admin_key_is_rejected(client):
     assert upload(client, "geo.md", GEO, key="wrong").status_code == 401
 
 
-def test_upload_disabled_without_server_key(make_client):
+def test_visitor_upload_needs_a_session(client):
+    r = upload(client, "geo.md", GEO, key=None)
+    assert r.status_code == 400
+    assert "X-Session-Id" in r.json()["detail"]
+
+
+def test_visitor_uploads_can_be_turned_off(make_client):
     from tests.conftest import make_settings
 
-    c = make_client(settings=make_settings(admin_api_key=""))
-    assert upload(c, "geo.md", GEO).status_code == 503
+    c = make_client(settings=make_settings(visitor_uploads=False))
+    assert upload(c, "geo.md", GEO, key=None, session=SESSION_A).status_code == 403
 
 
 def test_upload_list_delete(client):
